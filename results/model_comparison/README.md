@@ -44,7 +44,31 @@ The CNN won on validation (SNR +8.4 dB, PESQ 1.63 → 2.38) and also came out be
 - **On validation it is a near-tie.** It is 0.03 PESQ lower, which is within the noise you'd expect with only 6 validation speakers, so our pre-set rule technically keeps floor 0.
 - **Recommendation:** use floor 0.1 as the default going forward, but confirm it before calling it final. The cleanest check is cross-validation over speakers, or a larger validation split, ideally on a Colab GPU.
 
+## Round 2: CNN+LSTM (CRN), added 11/3 (`comparison_5runs.md`)
+
+This is the same recipe and the same data, with a conv encoder → LSTM → conv decoder (`src/compare/models.py`, about 1.7M parameters, about 1.7 h on CPU).
+
+| | val SNR change | val PESQ | test SNR change | test PESQ | test STOI |
+|---|---|---|---|---|---|
+| U-Net (cnn) | +8.4 dB | 2.38 | **+6.3 dB** | 1.67 → 2.06 | 0.744 → 0.735 |
+| U-Net, mask floor 0.1 | +8.3 dB | 2.36 | **+6.4 dB** | 1.67 → **2.20** | 0.744 → **0.751** |
+| **CRN (CNN+LSTM)** | **+7.3 dB** | **2.51** | +4.2 dB | 1.67 → 1.95 | 0.744 → 0.706 |
+
+**The CRN is the best model on validation by a wide margin, but only third on test.** Our pre-set rule (pick on validation) would choose it, and the test set says that would be a mistake.
+
+PESQ gain per speaker shows why:
+
+| run | val speakers (6) | test speakers (6) |
+|---|---|---|
+| U-Net | +0.60 to +0.84 | +0.22 to +0.88 |
+| U-Net, floor 0.1 | +0.61 to +0.85 | **+0.39 to +0.71** |
+| CRN | +0.70 to +1.05 | **−0.11** to +0.88 |
+
+- **Every model finds the 6 validation speakers easier than the 6 test speakers.** The CRN, the most flexible model, gains the most on validation and generalizes worst. It actually makes PESQ slightly worse for two test speakers (1003 and 1004).
+- **The U-Net with a mask floor is the most consistent across new speakers.** It has the smallest val→test drop and no test speaker below +0.39 PESQ. That makes it the strongest candidate so far.
+- **Main lesson: 6 validation speakers are too few to choose a model reliably.** This also affects Optuna, which optimizes for those same 6 speakers. Its best settings should therefore be confirmed on test, and ideally with cross-validation over speakers, before being called final.
+
 ## Next
 
-- Confirm the mask floor result with more validation speakers.
+- **Pick models with cross-validation over speakers**, not one fixed set of 6. For example, 5 folds of about 12 speakers on a Colab GPU, applied to the top candidates (U-Net with floor 0.1, CRN, and the Optuna best).
 - Batch size (8 → 16) and LR, as the CA suggested, preferably on a Colab GPU, where the CNN trains in minutes instead of hours.
