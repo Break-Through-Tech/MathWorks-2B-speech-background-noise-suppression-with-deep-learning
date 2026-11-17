@@ -6,6 +6,9 @@ Run from the repo root:
     python src/compare/train.py --model cnn
     python src/compare/train.py --model lstm
 
+Data v2 (bigger val/test + fresh training mixtures every epoch, see src/compare/onthefly.py):
+    python src/compare/train.py --model cnn --data v2 --run_name cnn_v2 --set mask_floor=0.1 batch_size=16
+
 Tuning runs (after the comparison) change one setting and get their own name:
     python src/compare/train.py --model lstm --run_name lstm_floor0.1 --set mask_floor=0.1
     python src/compare/train.py --model lstm --run_name lstm_h384 --arch hidden=384
@@ -29,7 +32,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from config import SHARED                       # noqa: E402
+from config import SHARED, V2                   # noqa: E402
 from models import build_model, count_params    # noqa: E402
 from evaluate import evaluate, print_summary    # noqa: E402
 
@@ -70,7 +73,10 @@ def run_epoch(model, loader, loss_fn, device, opt=None, clip=5.0):
     total, n = 0.0, 0
     with torch.set_grad_enabled(train):
         for noisy, clean in loader:
-            noisy, clean = noisy.to(device), clean.to(device)
+            noisy, clean = noisy.to(device, non_blocking=True), clean.to(device, non_blocking=True)
+            if noisy.dim() == 2:                  # v2 loader gives waveforms -> spectrograms on the GPU
+                from onthefly import stft_mag
+                noisy, clean = stft_mag(noisy), stft_mag(clean)
             loss = loss_fn(model(noisy) * noisy, clean)
             if train:
                 opt.zero_grad(set_to_none=True)
@@ -94,19 +100,33 @@ def fit(model_name, cfg, arch, run, res_dir, splits=("val", "test"), save_wavs=5
     run_dir = os.path.join(cfg["runs_dir"], run)
     os.makedirs(run_dir, exist_ok=True); os.makedirs(res_dir, exist_ok=True)
 
-    tr_noisy, tr_clean = load(cfg, "train")
-    tr_noisy, tr_clean = tr_noisy[:cfg["num_train_clips"]], tr_clean[:cfg["num_train_clips"]]
     va_noisy, va_clean = load(cfg, "val")
-
     model = build_model(model_name, mask_floor=cfg["mask_floor"], **arch).to(device)
-    logmag = np.log1p(tr_noisy)
+    g = torch.Generator().manual_seed(cfg["seed"])
+    sampler = None
+    if cfg.get("data") == "v2":
+        from onthefly import OnTheFlyMixer, EpochSampler, stft_mag
+        train_ds = OnTheFlyMixer(cfg)
+        print(f"[{run}] {train_ds.summary()}", flush=True)
+        sampler = EpochSampler(len(train_ds), cfg["seed"])
+        nw = cfg.get("num_workers", 0)
+        train_dl = DataLoader(train_ds, batch_size=cfg["batch_size"], sampler=sampler, num_workers=nw,
+                              persistent_workers=nw > 0, pin_memory=torch.cuda.is_available())
+        # input normalisation from 400 fixed mixtures of "epoch 0" (training starts at epoch 1)
+        sample = torch.stack([train_ds[k][0] for k in range(min(400, len(train_ds)))])
+        logmag = np.log1p(stft_mag(sample).numpy())
+        n_train = f"{len(train_ds)} fresh/epoch"
+    else:
+        tr_noisy, tr_clean = load(cfg, "train")
+        tr_noisy, tr_clean = tr_noisy[:cfg["num_train_clips"]], tr_clean[:cfg["num_train_clips"]]
+        logmag = np.log1p(tr_noisy)
+        train_dl = DataLoader(TensorDataset(torch.from_numpy(tr_noisy), torch.from_numpy(tr_clean)),
+                              batch_size=cfg["batch_size"], shuffle=True, generator=g)
+        n_train = len(tr_noisy)
     model.set_norm(logmag.mean(), logmag.std())
     del logmag
     n_params = count_params(model)
 
-    g = torch.Generator().manual_seed(cfg["seed"])
-    train_dl = DataLoader(TensorDataset(torch.from_numpy(tr_noisy), torch.from_numpy(tr_clean)),
-                          batch_size=cfg["batch_size"], shuffle=True, generator=g)
     val_dl = DataLoader(TensorDataset(torch.from_numpy(va_noisy), torch.from_numpy(va_clean)),
                         batch_size=cfg["batch_size"])
     opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
@@ -114,7 +134,7 @@ def fit(model_name, cfg, arch, run, res_dir, splits=("val", "test"), save_wavs=5
         opt, factor=cfg["lr_decay_factor"], patience=cfg["lr_decay_patience"])
     loss_fn = make_loss(cfg)
 
-    print(f"[{run}] model={model_name} params={n_params:,} train={len(tr_noisy)} val={len(va_noisy)} "
+    print(f"[{run}] model={model_name} params={n_params:,} train={n_train} val={len(va_noisy)} "
           f"device={device} threads={torch.get_num_threads()}", flush=True)
 
     ckpt = os.path.join(run_dir, "best.pt")
@@ -133,6 +153,8 @@ def fit(model_name, cfg, arch, run, res_dir, splits=("val", "test"), save_wavs=5
         if stopped:
             break
         te = time.time()
+        if sampler is not None:
+            sampler.set_epoch(ep)
         tr = run_epoch(model, train_dl, loss_fn, device, opt, cfg["grad_clip"])
         va = run_epoch(model, val_dl, loss_fn, device)
         sched.step(va)
@@ -170,6 +192,18 @@ def fit(model_name, cfg, arch, run, res_dir, splits=("val", "test"), save_wavs=5
             json.dump(s, f, indent=1)
         print_summary(run, split, s)
 
+    # v2 models are ALSO scored on the original 50-clip v1 test set (before/after comparison).
+    # make_eval_v2.py keeps every v1 val/test speaker and noise recording out of the v2 train pool.
+    lf, ld = cfg.get("legacy_feat_dir"), cfg.get("legacy_data_dir")
+    if cfg.get("data") == "v2" and lf and os.path.exists(os.path.join(lf, "test.npz")) \
+            and os.path.isdir(os.path.join(ld, "test", "noisy")):
+        _, s = evaluate(model, "test", {**cfg, "feat_dir": lf, "data_dir": ld}, device,
+                        out_dir=os.path.join(res_dir, "legacy_v1"))
+        summaries["test_v1"] = s
+        with open(os.path.join(res_dir, "test_v1_summary.json"), "w") as f:
+            json.dump(s, f, indent=1)
+        print_summary(run, "v1 test (original 50 clips)", s)
+
     info = dict(run=run, model=model_name, arch=arch, n_params=n_params,
                 best_epoch=best_epoch, epochs_run=len(history), best_val_loss=best,
                 train_minutes=round(train_minutes, 1), shared=cfg)
@@ -185,15 +219,17 @@ def main():
     ap.add_argument("--run_name", default=None)
     ap.add_argument("--set", nargs="*", help="override shared settings, e.g. lr=3e-4 mask_floor=0.1")
     ap.add_argument("--arch", nargs="*", help="architecture settings, e.g. hidden=384")
+    ap.add_argument("--data", choices=["v1", "v2"], default="v1",
+                    help="v1 = the original 500/50/50 clips; v2 = on-the-fly training + 300/300 val/test")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--threads", type=int, default=0)
     args = ap.parse_args()
 
-    cfg = {**SHARED, **parse_kv(args.set)}
+    cfg = {**SHARED, **(V2 if args.data == "v2" else {}), **parse_kv(args.set)}
     arch = parse_kv(args.arch)
     run = args.run_name or args.model
     if args.smoke:
-        cfg.update(num_train_clips=24, max_epochs=2)
+        cfg.update(num_train_clips=24, epoch_size=24, max_epochs=2)
         run = f"smoke_{run}"
     if args.threads:
         torch.set_num_threads(args.threads)

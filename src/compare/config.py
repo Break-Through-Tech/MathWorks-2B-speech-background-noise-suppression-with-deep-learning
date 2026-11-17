@@ -37,3 +37,20 @@ SHARED = dict(
     seed=42,
     num_train_clips=500,              # all 500, per the CA
 )
+
+
+# Data v2 (src/build_pool.py -> src/make_eval_v2.py): use with  train.py --data v2
+# Same recipe as SHARED; only the data changes. Training mixtures are made fresh every epoch
+# (src/compare/onthefly.py); val/test are 300 fixed clips each from held-out speakers and
+# held-out noise recordings. Every run is also scored on the original 50-clip v1 test set.
+V2 = dict(
+    data="v2",
+    pool_dir="data/pool16k",             # 16 kHz clean + noise files
+    data_dir="data/eval_v2",             # val/test wavs + manifest + train_clean/train_noise lists
+    feat_dir="data/eval_v2/features",    # val/test spectrograms
+    legacy_data_dir="data/processed",    # v1 test set (from compare_data.zip) for the before/after check
+    legacy_feat_dir="data/processed/features",
+    epoch_size=4000,                     # fresh training mixtures per epoch (v1: the same 500 every epoch)
+    train_snr=(-5.0, 15.0),              # training SNR drawn uniformly (val/test keep -5/0/5/10/15)
+    num_workers=2,                       # CPU processes making mixtures (Colab has 2 cores)
+)

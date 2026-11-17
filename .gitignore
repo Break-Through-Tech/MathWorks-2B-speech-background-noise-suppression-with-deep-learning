@@ -9,3 +9,9 @@ __pycache__/
 
 # model checkpoints (src/compare/train.py) - results worth keeping go to results/
 runs/
+
+# raw DNS downloads and the 16 kHz audio pool (built by src/build_pool.py) - too big for git
+dns-downloads/
+dns5-datasets-files-sha1.csv.bz2
+data/pool16k/
+data/eval_v2/

@@ -124,7 +124,7 @@ def main():
         cfg = {**SHARED, **shared, "max_epochs": args.max_epochs,
                "runs_dir": os.path.join("runs", "tuning", study_name)}
         if args.smoke:
-            cfg.update(num_train_clips=24, max_epochs=2)
+            cfg.update(num_train_clips=24, epoch_size=24, max_epochs=2)
             args.prune_every = 1
         run = f"trial_{trial.number:03d}"
 
