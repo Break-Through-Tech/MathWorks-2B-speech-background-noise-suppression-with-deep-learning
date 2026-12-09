@@ -32,13 +32,15 @@ A U-Net that removes everyday background noise (door, fan, munching, squeak, typ
 ```bash
 git clone https://github.com/Break-Through-Tech/MathWorks-2B-speech-background-noise-suppression-with-deep-learning.git
 cd MathWorks-2B-speech-background-noise-suppression-with-deep-learning
-git checkout kevin-data-v2     # the complete pipeline and final model code
 ```
+
+`main` has the complete pipeline and final model code. The other branches hold earlier stages and teammates' prototypes:
 
 | Branch | What's on it |
 |---|---|
-| `kevin-data-v2` | **Everything below:** preprocessing, model comparison, tuning, data v2 and the final training notebook |
-| `kevin-crn-optuna` / `kevin-model-comparison` | Earlier stages of the same pipeline (CNN+LSTM, Optuna, the 3-model comparison) |
+| `main` | **The complete pipeline:** preprocessing, model comparison, tuning, data v2 and the final training notebook |
+| `kevin-data-v2` | Where data v2 and the final model were developed (now merged into `main`) |
+| `kevin-crn-optuna` | An earlier stage of the same pipeline (CNN+LSTM model and Optuna tuning) |
 | `kevin-preprocessing` | The original preprocessing work, including the raw `audio/` folder (48 kHz source files) |
 | `lstm-model` | Sophia's LSTM prototype (`src/train_lstm.py`, 100 training clips) |
 | `cnn-model` | Anshu's CNN prototype (`Cnn_model/`, 100 training clips) |
@@ -157,6 +159,8 @@ Each run keeps its best-validation checkpoint in `runs/compare/<run>/` and score
 
 Every model reads the same noisy log-magnitude spectrogram and outputs a **mask**: one value from 0 to 1 for each time-frequency cell, saying how much of it to keep. The mask is multiplied with the noisy spectrogram, and the noisy phase is reused to turn the result back into audio with an inverse STFT.
 
+We trained every model from scratch. Pretrained denoisers such as DeepFilterNet were trained on DNS data that very likely includes our test speakers and noise clips, so their scores on our test set wouldn't be trustworthy.
+
 ### Models compared ([`src/compare/models.py`](src/compare/models.py))
 
 | Model | How it reads the spectrogram | Parameters |
@@ -183,7 +187,7 @@ Following our Challenge Advisor's guidance, **every model used the same recipe**
 2. **Optuna Bayesian search** ([`src/compare/tune.py`](src/compare/tune.py)), as our Challenge Advisor suggested. It searches learning rate, batch size, mask floor, channels and dropout, scored on validation only. It was set up and started on Colab, but no completed results were saved, so it isn't part of the reported numbers.
 3. **Data v2: fresh mixtures every epoch** ([`src/compare/onthefly.py`](src/compare/onthefly.py)). Each epoch draws **4,000 new noisy mixtures** from the 50 training speakers and held-out-safe noise recordings, instead of reusing the same 500. The final run used batch size 16 on a Colab T4, at about 1 minute per epoch.
 
-Yuki's separate U-Net experiments (`unet-train-eval`) varied learning rate, channels, dropout and mask vs. direct mapping. Her validation-selected model (32 channels) scored PESQ 2.22 / STOI 0.757 on the v1 test set.
+Yuki's separate U-Net experiments (`unet-train-eval`) varied learning rate, channels, dropout and mask vs. direct mapping. Her validation-selected model (32 channels) scored PESQ 2.22 / STOI 0.757 on the v1 test set. Her dropout 0.2 run scored higher on test (PESQ 2.32 / STOI 0.765), but it wasn't the pick on validation, and on 50 clips these differences are within measurement noise.
 
 ---
 
@@ -191,7 +195,7 @@ Yuki's separate U-Net experiments (`unet-train-eval`) varied learning rate, chan
 
 ### Final model: U-Net, mask floor 0.1, trained on data v2
 
-**300 test clips** with 6 speakers and noise recordings never seen in training:
+**300 test clips** with 6 speakers and noise recordings never seen in training. SNR here is waveform SNR; the teammates' prototype write-ups report spectrogram SNR, which comes out about 0.5–1 dB higher on the same audio.
 
 | Metric | Noisy input | Our model | Change |
 |---|---|---|---|
@@ -231,6 +235,8 @@ Yuki's separate U-Net experiments (`unet-train-eval`) varied learning rate, chan
 ![PESQ gains from each tuning step](figures/tuning_staircase_pesq.png)
 
 Full per-run tables (by noise type and by SNR level, per clip) are in [`results/model_comparison/`](results/model_comparison/README.md).
+
+**Listen to it:** each run in `results/model_comparison/<run>/denoised_wavs/` saves its denoised versions of the first 5 test clips (one per noise type). Compare them with the same clips in `data/processed/test/noisy/` and `data/processed/test/clean/`.
 
 ### Key findings
 
